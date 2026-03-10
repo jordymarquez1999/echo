@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Echo VNC</title>
+    <style>
+        body,
+        html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #222;
+            /* Gris oscuro para notar que sí cargó la web */
+            color: white;
+            font-family: sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            touch-action: none;
+            /* Deshabilita el auto-scroll del navegador y zoom */
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 10;
+        }
+
+        #status {
+            z-index: 1;
+            font-size: 2rem;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="status">Conectando al servidor...</div>
+    <canvas id="screenCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('screenCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusDiv = document.getElementById('status');
+
+        // Resolución nativa del Echo Show 8
+        const CANVAS_WIDTH = 1280;
+        const CANVAS_HEIGHT = 800;
+        canvas.width = CANVAS_WIDTH;
+        canvas.height = CANVAS_HEIGHT;
+
+        // URL DEL WEBSOCKET.
+        // Si usas ngrok TCP para el puerto 8765, cambia esto a tu URL TCP de ngrok,
+        // O asumiendo que expones el 8765 local de todos modos.
+        // Para pruebas locales directas, puedes mantener esto.
+        // ADVERTENCIA: En un Echo de verdad sobre la web abierta, el puerto o IP debe ser accesible por el Echo (usar una url wss o IP local si el echo está en la misma red wifi).
+
+        // Enviar video via ngrok secure WS (WSS) para evitar bloqueos del navegador de Alexa
+        const wsUrl = 'wss://unmusicianly-hallie-staggeringly.ngrok-free.dev';
+        const ws = new WebSocket(wsUrl);
+
+        ws.onopen = () => {
+            console.log("WebSocket conectado exitosamente!");
+            statusDiv.innerText = "¡Conectado! Esperando video...";
+        };
+
+        ws.onerror = (e) => {
+            statusDiv.innerText = "Error de conexión WSS a Ngrok";
+        };
+
+        ws.onclose = () => {
+            statusDiv.innerText = "Desconectado del servidor";
+        };
+
+        ws.onmessage = (event) => {
+            statusDiv.style.display = 'none'; // ocultar texto al recibir video
+            let img = new Image();
+            img.onload = () => {
+                ctx.drawImage(img, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            };
+            img.src = 'data:image/jpeg;base64,' + event.data;
+        };
+
+        // Utilidad para mapear las coordenadas touch del canvas a la resolución interna
+        function getCoords(e) {
+            const rect = canvas.getBoundingClientRect();
+            let clientX, clientY;
+
+            if (e.touches && e.touches.length > 0) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else if (e.changedTouches && e.changedTouches.length > 0) {
+                clientX = e.changedTouches[0].clientX;
+                clientY = e.changedTouches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+
+            if (clientX === undefined || clientY === undefined) return null;
+
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+
+            return {
+                x: (clientX - rect.left) * scaleX,
+                y: (clientY - rect.top) * scaleY
+            };
+        }
+
+        let isDrawing = false;
+        let lastTouch = null;
+
+        const handleStart = (e) => {
+            e.preventDefault();
+            const coords = getCoords(e);
+            if (!coords) return;
+            isDrawing = true;
+            lastTouch = coords;
+
+            ws.send(JSON.stringify({ type: 'mousedown', x: coords.x, y: coords.y }));
+        };
+
+        const handleMove = (e) => {
+            e.preventDefault();
+            if (!isDrawing) return;
+            const coords = getCoords(e);
+            if (!coords) return;
+
+            const deltaX = lastTouch.x - coords.x;
+            const deltaY = lastTouch.y - coords.y;
+
+            ws.send(JSON.stringify({ type: 'mousemove', x: coords.x, y: coords.y }));
+
+            if (Math.abs(deltaY) > 5 || Math.abs(deltaX) > 5) {
+                ws.send(JSON.stringify({
+                    type: 'scroll',
+                    x: coords.x,
+                    y: coords.y,
+                    deltaX: deltaX * 2, // Multiplicador para dar un sentido más similar al movil
+                    deltaY: deltaY * 2
+                }));
+                lastTouch = coords;
+            }
+        };
+
+        const handleEnd = (e) => {
+            e.preventDefault();
+            if (!isDrawing) return;
+            isDrawing = false;
+
+            if (lastTouch) {
+                ws.send(JSON.stringify({ type: 'mouseup', x: lastTouch.x, y: lastTouch.y }));
+                ws.send(JSON.stringify({ type: 'click', x: lastTouch.x, y: lastTouch.y }));
+            }
+        };
+
+        canvas.addEventListener('touchstart', handleStart, { passive: false });
+        canvas.addEventListener('touchmove', handleMove, { passive: false });
+        canvas.addEventListener('touchend', handleEnd, { passive: false });
+
+        // Mouse Listeners para pruebas en PC
+        canvas.addEventListener('mousedown', handleStart);
+        canvas.addEventListener('mousemove', handleMove);
+        window.addEventListener('mouseup', handleEnd);
+
+        // Teclado
+        window.addEventListener('keydown', (e) => {
+            // No prevenimos el default aquí siempre, solo lo enviamos.
+            ws.send(JSON.stringify({
+                type: 'keydown',
+                key: e.key
+            }));
+        });
+    </script>
+</body>
+
+</html>
